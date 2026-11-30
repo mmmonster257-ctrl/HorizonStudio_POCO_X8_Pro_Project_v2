@@ -78,12 +78,12 @@ class VideoRecorder(private val ctx: Context, private val gl: GlPipeline) {
         loop@ for (m in listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)) {
             for (extras in listOf(true, false)) {
                 try { codec = createVideoEncoder(m, vm, extras); mime = m; break@loop }
-                catch (e: Exception) { Log.w(TAG, "encoder $m extras=$extras: ${e.message}") }
+                catch (e: Exception) { Log.w(TAG, "encoder $m extras=$extras:${e.message}") }
             }
         }
         val vc = codec ?: return "не удалось создать видеоэнкодер ни для HEVC, ни для AVC"
         vCodec = vc
-        info = "${if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "HEVC" else "AVC"} · ${vc.name} · ${bitrate(vm, mime == MediaFormat.MIMETYPE_VIDEO_HEVC) / 1_000_000} Мбит/с"
+        info = "${if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "HEVC" else "AVC"} · ${vc.name} ·${bitrate(vm, mime == MediaFormat.MIMETYPE_VIDEO_HEVC) / 1_000_000} Мбит/с"
         val surface = vc.createInputSurface()
         inSurface = surface
         vc.start()
@@ -143,7 +143,7 @@ class VideoRecorder(private val ctx: Context, private val gl: GlPipeline) {
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return false }
         aRec = rec
         val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1)
-        f.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfiles.AACObjectLC)
+        f.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
         f.setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
         f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
         val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
@@ -260,73 +260,4 @@ class VideoRecorder(private val ctx: Context, private val gl: GlPipeline) {
             ib.clear()
             val len = min(ib.remaining(), n - off)
             ib.put(pcm, off, len)
-            ac.queueInputBuffer(idx, 0, len, basePts + aFrames * 1_000_000L / sampleRate, 0)
-            aFrames += len / 2
-            off += len
-        }
-    }
-
-    private var aTrack = -1
-
-    /** true, если получен EOS. */
-    private fun drainAudio(ac: MediaCodec): Boolean {
-        val bi = MediaCodec.BufferInfo()
-        while (true) {
-            val idx = ac.dequeueOutputBuffer(bi, 0)
-            when {
-                idx == MediaCodec.INFO_TRY_AGAIN_LATER -> return false
-                idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> aTrack = addTrack(ac.outputFormat)
-                idx >= 0 -> {
-                    val buf = ac.getOutputBuffer(idx)
-                    if (bi.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) bi.size = 0
-                    if (bi.size > 0 && aTrack >= 0 && buf != null) {
-                        buf.position(bi.offset); buf.limit(bi.offset + bi.size)
-                        write(aTrack, buf, bi)
-                    }
-                    ac.releaseOutputBuffer(idx, false)
-                    if (bi.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return true
-                }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- остановка
-
-    fun stop(done: (Uri?, String?) -> Unit) {
-        if (!active) return
-        active = false
-        audioStop = true
-        gl.stopEncoding { try { vCodec?.signalEndOfInputStream() } catch (e: Exception) { failure = "EOS: ${e.message}" } }
-        Thread({
-            try { vThread?.join(6000); aThread?.join(4000) } catch (_: Exception) { }
-            var err = failure
-            try {
-                lock.withLock {
-                    if (muxStarted) {
-                        muxer?.stop()
-                    } else {
-                        err = err ?: "не записано ни одного кадра"
-                    }
-                }
-            } catch (e: Exception) { err = err ?: "muxer.stop: ${e.message}" }
-            try { muxer?.release() } catch (_: Exception) { }
-            try { vCodec?.stop() } catch (_: Exception) { }
-            try { vCodec?.release() } catch (_: Exception) { }
-            try { aCodec?.stop() } catch (_: Exception) { }
-            releaseAudio()
-            try { inSurface?.release() } catch (_: Exception) { }
-            try { pfd?.close() } catch (_: Exception) { }
-            val u = uri
-            if (u != null) {
-                try {
-                    if (err == null) {
-                        val cv = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                        ctx.contentResolver.update(u, cv, null, null)
-                    } else ctx.contentResolver.delete(u, null, null)
-                } catch (_: Exception) { }
-            }
-            muxer = null; vCodec = null; pfd = null; inSurface = null; vThread = null; aThread = null; aTrack = -1; uri = null
-            done(if (err == null) u else null, err)
-        }, "HS-Stop").start()
-    }
-}
+            ac.queueInputBuffer
